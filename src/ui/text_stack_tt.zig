@@ -65,9 +65,11 @@ pub fn build(ts: anytype, list: []const u8, style: types.TextStyle) ?*Stack {
             for (chosen[0..n]) |face| {
                 const fc = if (face.local) |l| ts.db.family(l, weight, style.italic) else ts.db.addBrought(face);
                 const db_face = fc orelse continue;
-                // A face said to be this heavy is taken at its word; a variable
-                // font's range isn't reachable here, so its one instance thickens.
-                const id = ts.runFont(db_face, size, style.italic, if (face.weight[0] == face.weight[1] and face.weight[1] >= 600) 400 else weight);
+                // 可变字体使用请求字重；静态粗体仍信任声明，避免重复合成粗体。
+                const loaded = ts.db.load(db_face) orelse continue;
+                const variable = !@import("dwrite.zig").enabled and loaded.weightCoords(weight) != null;
+                const selected_weight = if (!variable and face.weight[0] == face.weight[1] and face.weight[1] >= 600) 400 else weight;
+                const id = ts.runFont(db_face, size, style.italic, selected_weight);
                 if (id == 0xffff) continue;
                 const ranges = gpa.dupe([2]u21, face.ranges) catch continue;
                 entries.append(gpa, .{ .id = id, .ranges = ranges }) catch gpa.free(ranges);

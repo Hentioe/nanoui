@@ -1,6 +1,6 @@
 //! OpenType's other outlines: the `CFF ` and `CFF2` tables and their Type 2
-//! charstrings, read into the same paths as TrueType's. A CFF2 font draws its
-//! default instance: `blend` keeps each default and drops the deltas. Cubic curves become quadratics, which is
+//! charstrings, read into the same paths as TrueType's. CFF2 blends its
+//! variation deltas at the requested coordinates. Cubic curves become quadratics, which is
 //! what the rasterizer takes. A font from the web can ask for anything here,
 //! so subroutines nest only so deep and a glyph only takes so many steps.
 const std = @import("std");
@@ -314,6 +314,11 @@ pub const Cff = struct {
 
     /// Sends a glyph's path to `sink`, transformed by `m` as `Font.outline` does.
     pub fn outline(c: *const Cff, g: u16, m: [6]f32, sink: Sink) void {
+        return c.outlineAt(g, m, sink, &.{});
+    }
+
+    /// 用指定变体坐标执行字形指令；空坐标表示字体默认实例。
+    pub fn outlineAt(c: *const Cff, g: u16, m: [6]f32, sink: Sink, coords: []const f32) void {
         const code = c.chars.get(g) orelse return;
         const fd = c.fdOf(g);
         const known = fd < c.local_count;
@@ -325,6 +330,7 @@ pub const Cff = struct {
             // CFF2 charstrings carry no width.
             .width_seen = c.version == 2,
             .vsindex = if (known) c.vsindex[fd] else 0,
+            .coords = coords,
         };
         run.exec(code, 0);
         run.closePath();
@@ -332,8 +338,12 @@ pub const Cff = struct {
 
     /// A glyph's bounds in font units (of its path's points), null when blank.
     pub fn bounds(c: *const Cff, g: u16) ?[4]f32 {
+        return c.boundsAt(g, &.{});
+    }
+
+    pub fn boundsAt(c: *const Cff, g: u16, coords: []const f32) ?[4]f32 {
         var b: Box = .{};
-        c.outline(g, .{ 1, 0, 0, 1, 0, 0 }, b.sink());
+        c.outlineAt(g, .{ 1, 0, 0, 1, 0, 0 }, b.sink(), coords);
         if (b.x0 > b.x1) return null;
         return .{ b.x0, b.y0, b.x1, b.y1 };
     }

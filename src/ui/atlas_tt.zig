@@ -36,6 +36,9 @@ pub const RunFont = struct {
     /// Strokes thickened by this fraction of the size, for a weight the
     /// face lacks (a variable font's one instance): drawn again offset.
     embolden: f32 = 0,
+    /// 可变字体的实例坐标，和实际请求字重共同用于缓存。
+    coords: @import("tt/variation.zig").Coords = .{},
+    variable_weight: u16 = 0,
 };
 
 const Key = struct { font: u16, glyph: u16, bin: u8 };
@@ -229,7 +232,7 @@ pub const Atlas = struct {
 
     fn rasterizePortable(a: *Atlas, rf: RunFont, g: u16, bin: u8) ?Sprite {
         const f = rf.font;
-        const b = f.bounds(g) orelse return null;
+        const b = f.boundsAt(g, &rf.coords) orelse return null;
         const ps = rf.size * a.scale / f.units_per_em;
         const sub = @as(f32, @floatFromInt(bin)) / subpixel_bins;
         // The slant moves x by skew × y; bounds widen by its reach.
@@ -251,7 +254,7 @@ pub const Atlas = struct {
         const steps: usize = if (bold > 0) @as(usize, @intFromFloat(@ceil(bold))) else 0;
         for (0..steps + 1) |k| {
             const dx = if (steps == 0) 0 else bold * @as(f32, @floatFromInt(k)) / @as(f32, @floatFromInt(steps));
-            f.outline(g, .{ ps, 0, rf.skew * ps, -ps, sub - x0 + p + dx, top + p }, r.sink());
+            f.outlineAt(g, .{ ps, 0, rf.skew * ps, -ps, sub - x0 + p + dx, top + p }, r.sink(), &rf.coords);
         }
         a.scratch.resize(a.gpa, w * h) catch return null;
         r.coverage(a.scratch.items);

@@ -5,6 +5,7 @@
 //! library on Linux or Windows.
 const std = @import("std");
 const cff = @import("cff.zig");
+const variation = @import("variation.zig");
 
 pub const Error = error{ NotAFont, Unsupported, Truncated };
 
@@ -58,8 +59,13 @@ pub const Tables = struct {
     name_len: u32 = 0,
     cff: u32 = 0,
     cff_len: u32 = 0,
-    /// A variable font's axes: present or not is all that is read.
+    /// 可变字体的轴与字宽数据。
     fvar: u32 = 0,
+    fvar_len: u32 = 0,
+    avar: u32 = 0,
+    avar_len: u32 = 0,
+    hvar: u32 = 0,
+    hvar_len: u32 = 0,
 
     pub fn read(data: []const u8, index: usize) Error!Tables {
         const at = try faceOffset(data, index);
@@ -81,7 +87,18 @@ pub const Tables = struct {
                 tag("glyf") => t.glyf = off,
                 tag("kern") => t.kern = off,
                 tag("OS/2") => t.os2 = off,
-                tag("fvar") => t.fvar = off,
+                tag("fvar") => {
+                    t.fvar = off;
+                    t.fvar_len = be32(data, rec + 12);
+                },
+                tag("avar") => {
+                    t.avar = off;
+                    t.avar_len = be32(data, rec + 12);
+                },
+                tag("HVAR") => {
+                    t.hvar = off;
+                    t.hvar_len = be32(data, rec + 12);
+                },
                 tag("CFF "), tag("CFF2") => {
                     t.cff = off;
                     t.cff_len = be32(data, rec + 12);
@@ -110,8 +127,7 @@ pub const Style = struct {
     mono: bool = false,
     /// OS/2's width class: 1 ultra-condensed … 5 normal … 9 ultra-expanded.
     width: u16 = 5,
-    /// A variable font, whose weights are one outline's axis: nanoui reads it
-    /// at its default instance, and a bold of it is synthesized.
+    /// 可变字体；CFF2 字重轴可插值，其他轮廓仍采用默认实例。
     variable: bool = false,
 
     pub fn name(s: *const Style) []const u8 {
@@ -200,6 +216,38 @@ pub const Font = struct {
     style: Style,
     /// The outlines, when they are CFF's.
     cff: ?cff.Cff = null,
+
+    fn table(f: *const Font, offset: u32, length: u32) []const u8 {
+        if (offset == 0 or offset > f.data.len or length > f.data.len - offset) return "";
+        return f.data[offset..][0..length];
+    }
+
+    /// CFF2 的字重轴可改变轮廓；其他格式仍按原有方式合成粗体。
+    pub fn weightCoords(f: *const Font, weight: u16) ?variation.Coords {
+        const c = f.cff orelse return null;
+        if (c.version != 2) return null;
+        return variation.weight(f.table(f.t.fvar, f.t.fvar_len), f.table(f.t.avar, f.t.avar_len), weight);
+    }
+
+    /// 使用同一变体坐标测量字宽，避免绘制与排版采用不同实例。
+    pub fn advanceAt(f: *const Font, g: u16, coords: *const variation.Coords) f32 {
+        if (coords.count == 0 or f.t.hvar == 0) return f.advance(g);
+        const delta = variation.advanceDelta(f.table(f.t.hvar, f.t.hvar_len), g, coords.slice()) orelse {
+            std.log.warn("nanoui: invalid HVAR advance for glyph {d}", .{g});
+            return f.advance(g);
+        };
+        return f.advance(g) + delta;
+    }
+
+    pub fn boundsAt(f: *const Font, g: u16, coords: *const variation.Coords) ?[4]f32 {
+        if (coords.count != 0) if (f.cff) |*c| return c.boundsAt(g, coords.slice());
+        return f.bounds(g);
+    }
+
+    pub fn outlineAt(f: *const Font, g: u16, m: [6]f32, sink: Sink, coords: *const variation.Coords) void {
+        if (coords.count != 0) if (f.cff) |*c| return c.outlineAt(g, m, sink, coords.slice());
+        return f.outline(g, m, sink);
+    }
 
     pub fn init(data: []const u8, index: usize) Error!Font {
         const t = try Tables.read(data, index);

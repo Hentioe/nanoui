@@ -33,14 +33,16 @@ const Loaded = struct {
     font: font.Font,
 };
 
+const FallbackKey = struct { cp: u21, weight: u16 };
+
 const android = builtin.abi.isAndroid();
 /// The persistent index's name. Bump it whenever face discovery changes, so
 /// an index written by an older reader, missing faces it skipped, is rebuilt
 /// even though no font file changed.
-pub const index_file = "font-index-v4.bin";
+pub const index_file = "font-index-v5.bin";
 /// Names earlier readers wrote. Nothing reads them again, so writing the
 /// current index removes them from the same cache directory.
-pub const retired_index_files = [_][]const u8{ "font-index-v1.bin", "font-index-v2.bin", "font-index-v3.bin" };
+pub const retired_index_files = [_][]const u8{ "font-index-v1.bin", "font-index-v2.bin", "font-index-v3.bin", "font-index-v4.bin" };
 /// Families tried when the theme names none (or one not installed):
 /// Android's own first there.
 const sans = (if (android) [_][]const u8{"Roboto"} else [_][]const u8{}) ++ [_][]const u8{ "Inter", "Geist", "Segoe UI", "Noto Sans", "Cantarell", "Ubuntu", "DejaVu Sans", "Liberation Sans", "Arial", "Helvetica" };
@@ -84,8 +86,8 @@ pub const Db = struct {
     faces: std.ArrayList(Face) = .empty,
     loaded: std.AutoHashMapUnmanaged(u32, *Loaded) = .empty,
     scanned: bool = false,
-    /// Characters' fallback faces, found once (null: none has it).
-    found: std.AutoHashMapUnmanaged(u21, ?u32) = .empty,
+    /// 按字符和请求字重缓存回退字体，避免不同字重共用首次匹配的字形。
+    found: std.AutoHashMapUnmanaged(FallbackKey, ?u32) = .empty,
     /// How many of the app's fonts (`font_registry`) are added.
     bundled: usize = 0,
     /// Faces of `ui.registerFontFace`, added as first used.
@@ -346,7 +348,8 @@ pub const Db = struct {
             }
             if (e.kind != .file and e.kind != .sym_link) continue;
             const ext = std.fs.path.extension(e.basename);
-            if (!std.ascii.eqlIgnoreCase(ext, ".ttf") and !std.ascii.eqlIgnoreCase(ext, ".ttc")) continue;
+            // CFF/CFF2 常以 .otf 安装，不能只扫描 TrueType 文件名。
+            if (!std.ascii.eqlIgnoreCase(ext, ".ttf") and !std.ascii.eqlIgnoreCase(ext, ".ttc") and !std.ascii.eqlIgnoreCase(ext, ".otf")) continue;
             var full: [1024]u8 = undefined;
             const p = std.fmt.bufPrint(&full, "{s}{c}{s}", .{ path, std.fs.path.sep, e.path }) catch continue;
             db.addFile(p);
@@ -476,11 +479,8 @@ pub const Db = struct {
     }
 
     /// The face for a style: its family if installed, else the first
-    /// installed of the defaults. A variable font is read at its default
-    /// instance only, its other weights synthesized, so among the defaults a
-    /// family with faces of its own goes first (Consolas over Windows 11's
-    /// variable Cascadia Mono); one installed only as a variable font when
-    /// no other is.
+    /// installed of the defaults. Prefer families with static faces because
+    /// not every variable outline format supports weight interpolation.
     pub fn match(db: *Db, name: ?[]const u8, weight: u16, italic: bool, mono: bool) ?u32 {
         if (name) |n| if (db.family(n, weight, italic)) |f| return f;
         var variable: ?u32 = null;
@@ -542,9 +542,10 @@ pub const Db = struct {
 
     /// A face that has `cp`, for text its font lacks.
     pub fn fallback(db: *Db, cp: u21, weight: u16) ?u32 {
-        if (db.found.get(cp)) |f| return f;
+        const key: FallbackKey = .{ .cp = cp, .weight = weight };
+        if (db.found.get(key)) |f| return f;
         const f = db.findFallback(cp, weight);
-        db.found.put(db.gpa, cp, f) catch {};
+        db.found.put(db.gpa, key, f) catch {};
         return f;
     }
 

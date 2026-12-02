@@ -52,3 +52,21 @@ test "every face of a collection is found when its directory is far in" {
     const loaded = db.load(face) orelse return error.FarFaceUnreadable;
     try std.testing.expect(loaded.glyphIndex(0x65e5) != 0);
 }
+
+test "a CFF2 OpenType font is discovered by directory scan" {
+    const gpa = std.testing.allocator;
+    const data = try testfont.build(gpa, .{ .family = "Noto Sans CJK SC", .cff2 = true, .variable = true, .ranges = &.{.{ 0x65e5, 0x65e5 }} });
+    defer gpa.free(data);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "cjk.otf", .data = data });
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPath(std.testing.io, &buf);
+    var db = fontdb.Db.init(gpa, std.testing.io);
+    defer db.deinit();
+    db.fonts_dir = buf[0..len];
+    const face = db.family("Noto Sans CJK SC", 400, false) orelse return error.FontNotFound;
+    const loaded = db.load(face) orelse return error.FontUnreadable;
+    try std.testing.expect(loaded.glyphIndex(0x65e5) != 0);
+    try std.testing.expect(loaded.weightCoords(400) != null);
+}

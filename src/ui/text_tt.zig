@@ -261,12 +261,14 @@ pub const TextSystem = struct {
     pub fn runFont(self: *TextSystem, face: u32, size: f32, slant: bool, weight: u16) u16 {
         const f = self.db.load(face) orelse return 0xffff;
         const skew: f32 = if (slant and !f.style.italic) 0.2 else 0;
-        // Semibold and bold of a face that is neither: thickened.
-        const embolden: f32 = if (weight >= 600 and f.style.weight < 550) (if (weight >= 700) 0.045 else 0.03) else 0;
+        // 可变 CFF2 使用真实字重轮廓；其他字体仍按原有方式合成粗体。
+        const coords = if (!native_windows) f.weightCoords(weight) else null;
+        const variable_weight = if (coords != null) weight else 0;
+        const embolden: f32 = if (coords == null and weight >= 600 and f.style.weight < 550) (if (weight >= 700) 0.045 else 0.03) else 0;
         for (self.run_fonts.items, self.run_faces.items, 0..) |rf, rface, i| {
-            if (rface == face and rf.size == size and rf.skew == skew and rf.embolden == embolden) return @intCast(i);
+            if (rface == face and rf.size == size and rf.skew == skew and rf.embolden == embolden and rf.variable_weight == variable_weight) return @intCast(i);
         }
-        self.run_fonts.append(self.gpa, .{ .font = f, .size = size, .skew = skew, .embolden = embolden }) catch return 0xffff;
+        self.run_fonts.append(self.gpa, .{ .font = f, .size = size, .skew = skew, .embolden = embolden, .coords = coords orelse .{}, .variable_weight = variable_weight }) catch return 0xffff;
         self.run_faces.append(self.gpa, face) catch {
             self.run_fonts.items.len -= 1;
             return 0xffff;
@@ -298,7 +300,7 @@ pub const TextSystem = struct {
             f.leading = t.line_gap * k;
             f.x_height = t.xHeight() * k;
             f.cap_height = t.capHeight() * k;
-            f.zero_width = t.advance(t.glyphIndex('0')) * k;
+            f.zero_width = if (f.id < self.run_fonts.items.len) self.run_fonts.items[f.id].font.advanceAt(t.glyphIndex('0'), &self.run_fonts.items[f.id].coords) * k else t.advance(t.glyphIndex('0')) * k;
         }
         self.fonts.put(self.gpa, fk, f) catch {};
         return f;
@@ -443,7 +445,7 @@ pub const TextSystem = struct {
     /// else its design advance.
     fn advanceOf(self: *TextSystem, rf: atlas_mod.RunFont, g: u16, k: f32, grid: bool) f32 {
         if (grid) if (self.atlas.native.gridAdvance(self.gpa, rf, g, self.scale) catch null) |px| return px / self.scale;
-        return rf.font.advance(g) * k;
+        return rf.font.advanceAt(g, &rf.coords) * k;
     }
 
     /// Strokes aren't thickened here: `dilation` is for macOS's look.

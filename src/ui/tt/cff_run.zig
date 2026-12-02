@@ -9,6 +9,7 @@ const bias = cff.bias;
 const max_stack = cff.max_stack;
 const max_depth = cff.max_depth;
 const max_steps = cff.max_steps;
+const variation = @import("variation.zig");
 
 pub const Box = struct {
     x0: f32 = std.math.inf(f32),
@@ -49,6 +50,7 @@ pub const Run = struct {
     open: bool = false,
     width_seen: bool = false,
     vsindex: u16 = 0,
+    coords: []const f32 = &.{},
     hints: u32 = 0,
     steps: u32 = 0,
     ended: bool = false,
@@ -290,8 +292,7 @@ pub const Run = struct {
         }
     }
 
-    /// CFF2's blend at the default instance: `n` defaults, then `n` deltas
-    /// per region, then `n`. The defaults stay; the deltas go.
+    /// CFF2 的每个默认值后面按区域提供增量；坐标决定各区域的贡献。
     fn blend(r: *Run) void {
         if (r.n == 0) return;
         r.n -= 1;
@@ -305,12 +306,25 @@ pub const Run = struct {
             r.n = 0;
             return;
         };
+
         const total = n * (regions + 1);
         if (total > r.n) {
             r.n = 0;
             return;
         }
-        r.n = r.n - total + n;
+        const start = r.n - total;
+        if (r.coords.len != 0) {
+            for (0..n) |i| {
+                for (0..regions) |j| {
+                    const scalar = variation.scalar(r.c.variation_store, r.vsindex, j, r.coords) orelse {
+                        r.n = 0;
+                        return;
+                    };
+                    r.stack[start + i] += r.stack[start + n + i * regions + j] * scalar;
+                }
+            }
+        }
+        r.n = start + n;
     }
 
     fn push(r: *Run, v: f32) void {
@@ -355,3 +369,28 @@ pub const Run = struct {
         r.n = 0;
     }
 };
+
+test "CFF2 blend interpolates each value across its regions" {
+    var store: [38]u8 = @splat(0);
+    std.mem.writeInt(u16, store[0..2], 1, .big);
+    std.mem.writeInt(u32, store[2..6], 12, .big);
+    std.mem.writeInt(u16, store[6..8], 1, .big);
+    std.mem.writeInt(u32, store[8..12], 28, .big);
+    std.mem.writeInt(u16, store[12..14], 1, .big);
+    std.mem.writeInt(u16, store[14..16], 2, .big);
+    std.mem.writeInt(i16, store[18..20], 0x4000, .big);
+    std.mem.writeInt(i16, store[20..22], 0x4000, .big);
+    std.mem.writeInt(i16, store[22..24], -0x4000, .big);
+    std.mem.writeInt(i16, store[24..26], -0x4000, .big);
+    std.mem.writeInt(u16, store[32..34], 2, .big);
+    std.mem.writeInt(u16, store[36..38], 1, .big);
+    const font: Cff = .{ .version = 2, .variation_store = &store };
+    const local: Index = .{};
+    var box: Box = .{};
+    var run: Run = .{ .c = &font, .local = &local, .m = .{ 1, 0, 0, 1, 0, 0 }, .sink = box.sink(), .coords = &.{0.5} };
+    @memcpy(run.stack[0..8], &[_]f32{ 7, 100, 200, 10, 20, 30, 40, 2 });
+    run.n = 8;
+    run.blend();
+    try std.testing.expectEqual(@as(usize, 3), run.n);
+    try std.testing.expectEqualSlices(f32, &.{ 7, 105, 215 }, run.stack[0..run.n]);
+}

@@ -22,6 +22,8 @@ pub const Options = struct {
     cff: bool = false,
     /// Outlines in a `CFF2` table whose charstrings blend over one region.
     cff2: bool = false,
+    /// 包含 100–900 的字重轴，默认实例为 100。
+    variable: bool = false,
     /// A `liga` turning this text into one glyph with this advance.
     ligature: ?[]const u8 = null,
     ligature_advance: u16 = 1000,
@@ -405,6 +407,24 @@ pub fn build(gpa: std.mem.Allocator, o: Options) ![]u8 {
     try add(&tables, a, "name", &name);
     try add(&tables, a, "OS/2", &os2);
     try add(&tables, a, "post", &post);
+    var fvar: Buf = .{ .a = a };
+    if (o.variable) {
+        try fvar.u16be(1);
+        try fvar.u16be(0);
+        try fvar.u16be(16);
+        try fvar.u16be(2);
+        try fvar.u16be(1);
+        try fvar.u16be(20);
+        try fvar.u16be(0);
+        try fvar.u16be(8);
+        try fvar.str("wght");
+        try fvar.u32be(100 << 16);
+        try fvar.u32be(100 << 16);
+        try fvar.u32be(900 << 16);
+        try fvar.u16be(0);
+        try fvar.u16be(256);
+        try add(&tables, a, "fvar", &fvar);
+    }
     var gsub: Buf = .{ .a = a };
     if (o.ligature) |text| {
         try gsubTable(&gsub, o, text, num_glyphs - 1);
